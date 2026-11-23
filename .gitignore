@@ -1,4 +1,5 @@
 .venv/
+.venv-bigdata/
 __pycache__/
 .env
 data/raw/*

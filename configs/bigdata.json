@@ -1,0 +1,26 @@
+{
+  "storage": {
+    "root": "outputs/contextual-v5-device/seed-20261002/bigdata/lake",
+    "hdfs_root": "hdfs://localhost:9000/anomaly"
+  },
+  "use_hdfs": false,
+  "source": "outputs/contextual-v5-device/seed-20261002",
+  "split_manifest": "outputs/contextual-v5-device/seed-20261002/splits/manifest.json",
+  "feature_artifacts": "outputs/contextual-v5-device/seed-20261002/features-v3/mean-604800s_median-2592000s_graph-604800s_node-604800s",
+  "output": "outputs/contextual-v5-device/seed-20261002/bigdata",
+  "spark": {"master": "local[*]", "driver_memory": "4g", "shuffle_partitions": 24},
+  "timezone": "Asia/Ho_Chi_Minh",
+  "split": {"train": 0.5, "validation": 0.3},
+  "features": {
+    "request_windows_seconds": [120, 300, 3600, 86400],
+    "mean_window_seconds": 604800,
+    "amount_min_history": 5,
+    "cold_start_min_requests": 20
+  },
+  "models": {"seed": 42, "rf_trees": 100, "rf_depth": 8, "sk_rf_trees": 200, "sk_rf_depth": 12, "if_trees": 200, "if_contamination": 0.02},
+  "reference_gatv2": {
+    "name": "GATv2 (review-v2, 58 đặc trưng + đồ thị)",
+    "source": "outputs/contextual-v5-device/seed-20261002/experiments/review-v2",
+    "test": {"precision": 0.9418, "recall": 0.9507, "f1": 0.9462, "average_precision": 0.9729, "roc_auc": 0.9995}
+  }
+}

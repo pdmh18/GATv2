@@ -52,3 +52,21 @@ INFERENCE_CONFIG ?= configs/inference.json
 inference-worker:
 	$(PYTHON) scripts/run_inference.py --config "$(INFERENCE_CONFIG)" --kafka
 infer: inference-worker
+
+# ---- Big Data branch: HDFS + Spark + MLlib + scikit-learn (spec: ../anomaly/specs/big-data-tech.md) ----
+BD_PY ?= .venv-bigdata/bin/python
+BD_RUN = bigdata/env.sh $(BD_PY) -W ignore -m bigdata.run
+.PHONY: bigdata-setup bigdata-up bigdata-down bigdata-ingest bigdata-prepare bigdata-features bigdata-parity bigdata-train bigdata-evaluate bigdata-all bigdata-all-hdfs bigdata-test
+bigdata-setup:
+	nix shell nixpkgs#python313 nixpkgs#uv -c sh -c 'uv venv --python $$(which python3) .venv-bigdata && uv pip install --python $(BD_PY) -r requirements-bigdata.txt'
+bigdata-up:
+	docker compose -f docker-compose.bigdata.yml up -d
+	until docker compose -f docker-compose.bigdata.yml exec -T namenode hdfs dfsadmin -safemode get 2>/dev/null | grep -q OFF; do sleep 2; done
+bigdata-down:
+	docker compose -f docker-compose.bigdata.yml down
+bigdata-ingest bigdata-prepare bigdata-features bigdata-parity bigdata-train bigdata-evaluate bigdata-all:
+	$(BD_RUN) $(patsubst bigdata-%,%,$@)
+bigdata-all-hdfs:
+	$(BD_RUN) all --hdfs
+bigdata-test:
+	bigdata/env.sh $(BD_PY) -W ignore -m pytest -q tests/bigdata

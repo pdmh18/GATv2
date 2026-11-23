@@ -1,0 +1,10 @@
+# Big Data branch: PySpark local mode + scikit-learn baselines. Needs Python 3.13 and JDK 21.
+# Install: uv venv --python python3.13 .venv-bigdata && uv pip install --python .venv-bigdata/bin/python -r requirements-bigdata.txt
+pyspark==4.3.0
+scikit-learn==1.9.1
+pandas>=2.2,<3
+pyarrow==26.0.1
+numpy==2.5.5
+matplotlib>=3.9
+joblib>=1.4
+pytest>=8
