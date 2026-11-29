@@ -5,7 +5,7 @@ import time
 
 import pandas as pd
 
-from . import clean_split, config, evaluate, features, ingest, models_sklearn, models_spark, parity
+from . import bundle, clean_split, golden, config, evaluate, features, ingest, models_sklearn, models_spark, parity
 from .session import get_spark
 
 
@@ -51,8 +51,11 @@ STAGES = {
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('stage', choices=[*STAGES, 'all'])
+    ap.add_argument('stage', choices=[*STAGES, 'all', 'bundle', 'golden'])
     ap.add_argument('--config', default='configs/bigdata.json')
+    ap.add_argument('--out', default=None, help='bundle stage: output directory')
+    ap.add_argument('--model', default='sklearn_hist_gradient_boosting', help='golden stage: scores file to compare with')
+    ap.add_argument('--model-version', default='paysim-tabular-v1')
     ap.add_argument('--hdfs', action='store_true', help='store the data lake on HDFS; reports go to <output>-hdfs')
     args = ap.parse_args()
     cfg = config.load(args.config)
@@ -60,6 +63,15 @@ def main():
         cfg['use_hdfs'] = True
         cfg['output'] += '-hdfs'
     spark = get_spark(cfg)
+    if args.stage == 'golden':
+        print(json.dumps(golden.run(spark, cfg, args.model, config.ROOT / args.out if args.out else config.local(cfg, 'golden.json'))))
+        spark.stop()
+        return
+    if args.stage == 'bundle':
+        out = config.ROOT / args.out if args.out else config.local(cfg, 'bundle')   # an absolute --out replaces ROOT
+        print(json.dumps(bundle.run(spark, cfg, out, args.model_version), indent=1, default=str))
+        spark.stop()
+        return
     order = list(STAGES) if args.stage == 'all' else [args.stage]
     for stage in order:
         t0 = time.time()

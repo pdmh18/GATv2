@@ -57,7 +57,8 @@ def write_run(tmp, rows, use_balances=True):
         'split': {'train': 0.7, 'validation': 0.15}, 'split_reference': None,
         'features': {'use_balances': use_balances, 'windows_steps': [1, 24, 168], 'min_history': 5},
         'models': {'seed': 42, 'rf_trees': 5, 'rf_depth': 4, 'rf_subsample': 1.0, 'sk_rf_trees': 10, 'sk_rf_depth': 4,
-                   'sk_rf_max_samples': 0.5, 'if_trees': 20, 'if_fit_sample': 200},
+                   'sk_rf_max_samples': 0.5, 'gbt_iter': 5, 'gbt_depth': 3, 'gbt_step': 0.1, 'gbt_subsample': 1.0,
+                   'hgb_iter': 10, 'hgb_lr': 0.1, 'hgb_leaves': 7, 'hgb_l2': 1.0, 'if_trees': 20, 'if_fit_sample': 200},
         'reference': None}
 
 

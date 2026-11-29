@@ -111,7 +111,8 @@ def test_models_score_in_unit_interval_and_evaluate_uses_validation_threshold(sp
     s2, _, _ = models_sklearn.run(spark, cfg)
     scores = {**s1, **s2}
     assert set(scores) == {'mllib_logistic_regression', 'mllib_random_forest', 'sklearn_logistic_regression',
-                           'sklearn_random_forest', 'isolation_forest'}
+                           'sklearn_random_forest', 'isolation_forest', 'mllib_gbt',
+                           'sklearn_hist_gradient_boosting'}
     for name, df in scores.items():
         assert df.score.between(0, 1).all(), name
         assert set(df.split) == {'validation', 'test'}

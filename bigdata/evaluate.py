@@ -12,7 +12,8 @@ from . import config  # noqa: E402
 
 LABELS = {'mllib_logistic_regression': 'Logistic Regression (Spark MLlib)', 'mllib_random_forest': 'Random Forest (Spark MLlib)',
           'sklearn_logistic_regression': 'Logistic Regression (scikit-learn)', 'sklearn_random_forest': 'Random Forest (scikit-learn)',
-          'isolation_forest': 'Isolation Forest (scikit-learn)'}
+          'isolation_forest': 'Isolation Forest (scikit-learn)', 'mllib_gbt': 'Gradient Boosted Trees (Spark MLlib)',
+          'sklearn_hist_gradient_boosting': 'Hist Gradient Boosting (scikit-learn)'}
 
 
 def choose_threshold(y, s):

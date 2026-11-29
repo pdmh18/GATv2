@@ -50,7 +50,15 @@
     "sk_rf_depth": 12,
     "sk_rf_max_samples": 0.2,
     "if_trees": 200,
-    "if_fit_sample": 500000
+    "if_fit_sample": 500000,
+    "gbt_iter": 50,
+    "gbt_depth": 5,
+    "gbt_step": 0.1,
+    "gbt_subsample": 0.3,
+    "hgb_iter": 200,
+    "hgb_lr": 0.1,
+    "hgb_leaves": 31,
+    "hgb_l2": 1
   },
   "reference": {
     "name": "GATv2 (window 5 step, không dùng số dư)",
