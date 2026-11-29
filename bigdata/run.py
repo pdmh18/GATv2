@@ -1,4 +1,4 @@
-"""CLI: python -m bigdata.run [ingest|prepare|features|parity|train|evaluate|all] [--config configs/bigdata.json]"""
+"""CLI: python -m bigdata.run [ingest|prepare|features|parity|train|evaluate|all] [--config configs/bigdata.json]  (PaySim)"""
 import argparse
 import json
 import time
@@ -33,7 +33,7 @@ def evaluate_stage(spark, cfg):
     meta, prep = load_meta(cfg), json.loads((config.local(cfg, 'reports') / 'prepare_report.json').read_text())
     tm = json.loads((config.local(cfg, 'reports') / 'train_meta.json').read_text())
     results = evaluate.evaluate_all(scores)
-    details = spark.read.parquet(config.uri(cfg, 'features', 'all')).select('transaction_id', 'amount', 'type', 'channel').toPandas()
+    details = spark.read.parquet(config.uri(cfg, 'features', 'all')).select('transaction_id', 'step', 'amount', 'type').toPandas()
     best, _ = evaluate.figures(cfg, scores, results, tm['importance'], details)
     evaluate.report(cfg, results, tm['seconds'], best, meta, prep)
     return best

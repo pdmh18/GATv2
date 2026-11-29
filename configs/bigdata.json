@@ -1,26 +1,67 @@
 {
   "storage": {
-    "root": "outputs/contextual-v5-device/seed-20261002/bigdata/lake",
-    "hdfs_root": "hdfs://localhost:9000/anomaly"
+    "root": "outputs/paysim/bigdata/lake",
+    "hdfs_root": "hdfs://localhost:9000/anomaly-paysim"
   },
   "use_hdfs": false,
-  "source": "outputs/contextual-v5-device/seed-20261002",
-  "split_manifest": "outputs/contextual-v5-device/seed-20261002/splits/manifest.json",
-  "feature_artifacts": "outputs/contextual-v5-device/seed-20261002/features-v3/mean-604800s_median-2592000s_graph-604800s_node-604800s",
-  "output": "outputs/contextual-v5-device/seed-20261002/bigdata",
-  "spark": {"master": "local[*]", "driver_memory": "4g", "shuffle_partitions": 24},
-  "timezone": "Asia/Ho_Chi_Minh",
-  "split": {"train": 0.5, "validation": 0.3},
-  "features": {
-    "request_windows_seconds": [120, 300, 3600, 86400],
-    "mean_window_seconds": 604800,
-    "amount_min_history": 5,
-    "cold_start_min_requests": 20
+  "source": {
+    "csv": "data/raw/paysim/PS_20174392719_1491204439457_log.csv",
+    "sha256": "16910f90577b0d981bf8ff289714510bb89bc71bff7d3f220f024e287e4eea6b"
   },
-  "models": {"seed": 42, "rf_trees": 100, "rf_depth": 8, "sk_rf_trees": 200, "sk_rf_depth": 12, "if_trees": 200, "if_contamination": 0.02},
-  "reference_gatv2": {
-    "name": "GATv2 (review-v2, 58 đặc trưng + đồ thị)",
-    "source": "outputs/contextual-v5-device/seed-20261002/experiments/review-v2",
-    "test": {"precision": 0.9418, "recall": 0.9507, "f1": 0.9462, "average_precision": 0.9729, "roc_auc": 0.9995}
+  "output": "outputs/paysim/bigdata",
+  "spark": {
+    "master": "local[*]",
+    "driver_memory": "5g",
+    "shuffle_partitions": 48
+  },
+  "split": {
+    "train": 0.7,
+    "validation": 0.15
+  },
+  "split_reference": {
+    "train": {
+      "count": 6082007,
+      "anomaly": 5781
+    },
+    "validation": {
+      "count": 191147,
+      "anomaly": 1180
+    },
+    "test": {
+      "count": 89466,
+      "anomaly": 1252
+    }
+  },
+  "features": {
+    "use_balances": true,
+    "windows_steps": [
+      1,
+      24,
+      168
+    ],
+    "min_history": 5
+  },
+  "models": {
+    "seed": 42,
+    "rf_trees": 100,
+    "rf_depth": 8,
+    "rf_subsample": 0.3,
+    "sk_rf_trees": 100,
+    "sk_rf_depth": 12,
+    "sk_rf_max_samples": 0.2,
+    "if_trees": 200,
+    "if_fit_sample": 500000
+  },
+  "reference": {
+    "name": "GATv2 (window 5 step, không dùng số dư)",
+    "source": "kafka-learning/gatv2-pipeline/artifacts/models/paysim-gatv2-window5-v1",
+    "test": {
+      "precision": 0.21671525753158405,
+      "recall": 0.1781150159744409,
+      "f1": 0.19552827707145987,
+      "average_precision": 0.13207541398990538,
+      "roc_auc": 0.8854690680686402
+    },
+    "uses_balances": false
   }
 }

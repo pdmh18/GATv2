@@ -56,7 +56,7 @@ infer: inference-worker
 # ---- Big Data branch: HDFS + Spark + MLlib + scikit-learn (spec: ../anomaly/specs/big-data-tech.md) ----
 BD_PY ?= .venv-bigdata/bin/python
 BD_RUN = bigdata/env.sh $(BD_PY) -W ignore -m bigdata.run
-.PHONY: bigdata-setup bigdata-up bigdata-down bigdata-ingest bigdata-prepare bigdata-features bigdata-parity bigdata-train bigdata-evaluate bigdata-all bigdata-all-hdfs bigdata-test
+.PHONY: bigdata-setup bigdata-up bigdata-down bigdata-ingest bigdata-prepare bigdata-features bigdata-parity bigdata-train bigdata-evaluate bigdata-all bigdata-all-hdfs bigdata-all-nobalance bigdata-test
 bigdata-setup:
 	nix shell nixpkgs#python313 nixpkgs#uv -c sh -c 'uv venv --python $$(which python3) .venv-bigdata && uv pip install --python $(BD_PY) -r requirements-bigdata.txt'
 bigdata-up:
@@ -68,5 +68,7 @@ bigdata-ingest bigdata-prepare bigdata-features bigdata-parity bigdata-train big
 	$(BD_RUN) $(patsubst bigdata-%,%,$@)
 bigdata-all-hdfs:
 	$(BD_RUN) all --hdfs
+bigdata-all-nobalance:
+	$(BD_RUN) all --config configs/bigdata-no-balance.json
 bigdata-test:
 	bigdata/env.sh $(BD_PY) -W ignore -m pytest -q tests/bigdata

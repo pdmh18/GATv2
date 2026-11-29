@@ -1,7 +1,9 @@
 """Stage 3: causal tabular features with Spark windows.
 
-Every window is a range on request time and ends at -1 microsecond, so a request only sees events
-with a strictly earlier timestamp (requests sharing a timestamp see the same history).
+PaySim has no timestamp inside a step (one simulated hour), so every window is a range on step that ends at
+step-1: a transaction only sees rows from strictly earlier steps, and rows of the same step see the same history.
+99.86% of sources appear once, so account history is built on the destination side. Labels are never read.
+With use_balances=false the pre-transaction balances are left out (the GATv2 PaySim reference excludes them).
 """
 import json
 import math
@@ -10,82 +12,63 @@ from pyspark.sql import Window
 from pyspark.sql import functions as F
 
 from . import config
-from .clean_split import CHANNELS, TYPES
+from .clean_split import TYPES
 
-CONTINUOUS_PREFIXES = ('log_', 'channel_prior', 'hour_prior')
+SCALED_PREFIX = 'log_'
+MAX_RATIO = 100.0
 
 
 def feature_names(cfg):
     o = cfg['features']
-    names = ['log_amount', 'hour_sin', 'hour_cos', 'weekday_sin', 'weekday_cos', 'weekend']
-    names += [f'log_src_request_count_{w}s' for w in o['request_windows_seconds']]
-    names += ['log_src_history_count', 'log_seconds_since_previous', 'has_previous',
-              'log_src_type_completed_mean_amount', 'log_src_type_mean_count', 'has_type_mean_history',
-              'log_amount_to_type_mean', 'type_mean_reference_reliable',
-              'new_receiver', 'channel_prior_fraction', 'hour_prior_fraction', 'new_device', 'cold_start']
-    names += [f'type_{t}' for t in TYPES + ['unknown']] + [f'channel_{c}' for c in CHANNELS + ['unknown']]
+    names = ['log_amount', 'hour_sin', 'hour_cos', 'dest_is_merchant']
+    if o['use_balances']:
+        names += ['log_old_balance_orig', 'orig_balance_zero', 'log_amount_to_orig_balance', 'drains_account',
+                  'log_old_balance_dest', 'dest_balance_zero']
+    names += [f"log_dst_count_{w}h" for w in o['windows_steps']]
+    names += ['log_dst_history_count', 'has_dst_history', 'log_steps_since_dst_previous', 'log_dst_prior_amount_sum',
+              'log_dst_prior_mean_amount', 'log_amount_to_dst_mean', 'dst_mean_reference_reliable']
+    names += [f'type_{t}' for t in TYPES + ['unknown']]
     return names
 
 
-def window(partition, lo, hi):
-    return Window.partitionBy(*partition).orderBy('ts_us').rangeBetween(lo, hi)
+def window(lo, hi):
+    return Window.partitionBy('dst_acc').orderBy('step').rangeBetween(lo, hi)
 
 
 def build(spark, cfg):
     o = cfg['features']
-    req = spark.read.parquet(config.uri(cfg, 'prepared', 'requests'))
-    done = spark.read.parquet(config.uri(cfg, 'prepared', 'completed'))
-    df = req.join(done, 'transaction_id', 'left')
-    done_flag = F.col('done_ts_us').isNotNull()
-    df = (df.withColumn('amount_done', F.when(done_flag, F.col('amount')).otherwise(F.lit(0)).cast('double'))
-            .withColumn('done_flag', done_flag.cast('int')))
-    local = F.from_utc_timestamp(F.timestamp_micros('ts_us'), cfg['timezone'])
-    df = (df.withColumn('local_ts', local)
-            .withColumn('hour', F.hour('local_ts'))
-            .withColumn('hour_frac', F.hour('local_ts') + F.minute('local_ts') / 60.0)
-            .withColumn('weekday', (F.dayofweek('local_ts') + 5) % 7))
+    df = spark.read.parquet(config.uri(cfg, 'prepared', 'requests'))
     unbounded, one = Window.unboundedPreceding, -1
-    w_src = window(['src_acc'], unbounded, one)
-    w_type = lambda lo: window(['src_acc', 'type'], lo, one)
-    df = df.withColumn('n_prior', F.count(F.lit(1)).over(w_src))
-    for sec in o['request_windows_seconds']:
-        df = df.withColumn(f'cnt_{sec}', F.count(F.lit(1)).over(window(['src_acc'], -sec * 1_000_000, one)))
-    mw = o['mean_window_seconds'] * 1_000_000
-    df = (df.withColumn('prev_ts', F.max('ts_us').over(w_src))
-            .withColumn('mean_n', F.coalesce(F.sum('done_flag').over(w_type(-mw)), F.lit(0)))
-            .withColumn('mean_sum', F.coalesce(F.sum('amount_done').over(w_type(-mw)), F.lit(0.0)))
-            .withColumn('seen_dst', F.count(F.lit(1)).over(window(['src_acc', 'dst_acc'], unbounded, one)))
-            .withColumn('seen_dev', F.count(F.lit(1)).over(window(['src_acc', 'device_id'], unbounded, one)))
-            .withColumn('seen_channel', F.count(F.lit(1)).over(window(['src_acc', 'channel'], unbounded, one)))
-            .withColumn('seen_hour', F.count(F.lit(1)).over(window(['src_acc', 'hour'], unbounded, one))))
+    w_all = window(unbounded, one)
+    df = df.withColumn('n_prior', F.count(F.lit(1)).over(w_all))
+    for w in o['windows_steps']:
+        df = df.withColumn(f'cnt_{w}', F.count(F.lit(1)).over(window(-w, one)))
+    df = (df.withColumn('prev_step', F.max('step').over(w_all))
+            .withColumn('amount_sum', F.coalesce(F.sum('amount').over(w_all), F.lit(0.0))))
     n = F.col('n_prior').cast('double')
-    mean = F.when(F.col('mean_n') > 0, F.col('mean_sum') / F.col('mean_n')).otherwise(F.lit(0.0))
-    reliable = F.col('mean_n') >= o['amount_min_history']
+    mean = F.when(n > 0, F.col('amount_sum') / n).otherwise(F.lit(0.0))
+    reliable = F.col('n_prior') >= o['min_history']
+    hour = (F.col('step') - 1) % 24
     tau = 2 * math.pi
-    cols = [
-        F.log1p('amount').alias('log_amount'),
-        F.sin(F.col('hour_frac') * tau / 24).alias('hour_sin'), F.cos(F.col('hour_frac') * tau / 24).alias('hour_cos'),
-        F.sin(F.col('weekday') * tau / 7).alias('weekday_sin'), F.cos(F.col('weekday') * tau / 7).alias('weekday_cos'),
-        (F.col('weekday') >= 5).cast('double').alias('weekend')]
-    cols += [F.log1p(F.col(f'cnt_{s}').cast('double')).alias(f'log_src_request_count_{s}s') for s in o['request_windows_seconds']]
-    cols += [F.log1p(n).alias('log_src_history_count'),
-             F.when(n > 0, F.log1p((F.col('ts_us') - F.col('prev_ts')) / 1e6)).otherwise(F.lit(0.0)).alias('log_seconds_since_previous'),
-             (n > 0).cast('double').alias('has_previous'),
-             F.log1p(mean).alias('log_src_type_completed_mean_amount'),
-             F.log1p(F.col('mean_n').cast('double')).alias('log_src_type_mean_count'),
-             (F.col('mean_n') > 0).cast('double').alias('has_type_mean_history'),
-             F.when(reliable & (mean > 0), F.log1p(F.col('amount') / mean)).otherwise(F.lit(0.0)).alias('log_amount_to_type_mean'),
-             reliable.cast('double').alias('type_mean_reference_reliable'),
-             (F.col('seen_dst') == 0).cast('double').alias('new_receiver'),
-             F.when(n > 0, F.col('seen_channel') / n).otherwise(F.lit(0.0)).alias('channel_prior_fraction'),
-             F.when(n > 0, F.col('seen_hour') / n).otherwise(F.lit(0.0)).alias('hour_prior_fraction'),
-             ((F.col('seen_dev') == 0) & F.col('device_id').isNotNull()).cast('double').alias('new_device'),
-             (F.col('n_prior') < o['cold_start_min_requests']).cast('double').alias('cold_start')]
+    cols = [F.log1p('amount').alias('log_amount'), F.sin(hour * tau / 24).alias('hour_sin'), F.cos(hour * tau / 24).alias('hour_cos'),
+            F.col('dst_acc').startswith('M').cast('double').alias('dest_is_merchant')]
+    if o['use_balances']:
+        old = F.col('old_balance_orig')
+        ratio = F.when(old > 0, F.least(F.col('amount') / old, F.lit(MAX_RATIO))).otherwise(F.lit(0.0))
+        cols += [F.log1p(old).alias('log_old_balance_orig'), (old == 0).cast('double').alias('orig_balance_zero'),
+                 F.log1p(ratio).alias('log_amount_to_orig_balance'),
+                 ((old > 0) & (F.col('amount') >= old)).cast('double').alias('drains_account'),
+                 F.log1p('old_balance_dest').alias('log_old_balance_dest'),
+                 (F.col('old_balance_dest') == 0).cast('double').alias('dest_balance_zero')]
+    cols += [F.log1p(F.col(f'cnt_{w}').cast('double')).alias(f'log_dst_count_{w}h') for w in o['windows_steps']]
+    cols += [F.log1p(n).alias('log_dst_history_count'), (n > 0).cast('double').alias('has_dst_history'),
+             F.when(n > 0, F.log1p((F.col('step') - F.col('prev_step')).cast('double'))).otherwise(F.lit(0.0)).alias('log_steps_since_dst_previous'),
+             F.log1p('amount_sum').alias('log_dst_prior_amount_sum'), F.log1p(mean).alias('log_dst_prior_mean_amount'),
+             F.when(reliable & (mean > 0), F.log1p(F.col('amount') / mean)).otherwise(F.lit(0.0)).alias('log_amount_to_dst_mean'),
+             reliable.cast('double').alias('dst_mean_reference_reliable')]
     kind = F.when(F.col('type').isin(TYPES), F.col('type')).otherwise('unknown')
-    chan = F.when(F.col('channel').isin(CHANNELS), F.col('channel')).otherwise('unknown')
     cols += [(kind == t).cast('double').alias(f'type_{t}') for t in TYPES + ['unknown']]
-    cols += [(chan == c).cast('double').alias(f'channel_{c}') for c in CHANNELS + ['unknown']]
-    keep = [F.col(c) for c in ('transaction_id', 'split', 'ts_us', 'label', 'scenario_id', 'src_acc', 'dst_acc', 'amount', 'type', 'channel')]
+    keep = [F.col(c) for c in ('transaction_id', 'split', 'step', 'label', 'src_acc', 'dst_acc', 'amount', 'type')]
     return df.select(*keep, *cols)
 
 
@@ -97,7 +80,7 @@ def run(spark, cfg):
     bad = {k: v for k, v in nulls.items() if v}
     if bad:
         raise RuntimeError(f'Null feature values: {bad}')
-    cont = [c for c in names if c.startswith(CONTINUOUS_PREFIXES)]
+    cont = [c for c in names if c.startswith(SCALED_PREFIX)]
     train = feats.filter(F.col('split') == 'train')
     stats = train.agg(*[F.mean(c).alias(f'm_{c}') for c in cont], *[F.stddev_pop(c).alias(f's_{c}') for c in cont],
                       F.count('*').alias('n'), F.sum('label').alias('pos')).first().asDict()
@@ -108,7 +91,7 @@ def run(spark, cfg):
     feats.coalesce(8).write.mode('overwrite').parquet(config.uri(cfg, 'features', 'all'))
     meta = {'feature_names': names, 'scaled_columns': cont, 'scaler': scale, 'fit_split': 'train', 'fit_count': stats['n'],
             'class_weight_positive': neg / pos, 'train_positive': pos, 'train_negative': neg,
-            'windows': cfg['features']}
+            'features': cfg['features']}
     out = config.local(cfg, 'reports')
     out.mkdir(parents=True, exist_ok=True)
     (out / 'preprocessing.json').write_text(json.dumps(meta, indent=2), encoding='utf8')

@@ -1,43 +1,52 @@
-"""Compare Spark features with the NumPy engine's tensor (if it still exists)."""
+"""Recompute the destination-history features by brute force (plain NumPy, no windows) and compare with Spark."""
 import json
+import math
 
 import numpy as np
+from pyspark.sql import functions as F
 
 from . import config
 from .features import feature_names
 
 
-def run(spark, cfg, meta, sample=5000, tol=1e-3):
-    art = config.ROOT / cfg['feature_artifacts']
-    if not (art / 'transaction_features.npy').exists():
-        return {'status': 'skipped', 'reason': 'NumPy feature tensor not found (make clean-data?)'}
-    man = json.loads((art / 'manifest.json').read_text(encoding='utf8'))
-    pre = json.loads((art / 'preprocessing.json').read_text(encoding='utf8'))
-    cols = man['feature_names']
-    arr = np.load(art / 'transaction_features.npy', mmap_mode='r')
-    ids = [json.loads(line)['transaction_id'] for line in open(art / 'requests.jsonl', encoding='utf8')]
-    train_mask = np.load(art / 'train_mask.npy')
+def reference_row(step, amount, hist_steps, hist_amounts, cfg):
+    """Features of one request given the destination's strictly earlier rows."""
+    o = cfg['features']
+    prior = hist_steps < step
+    s, a = hist_steps[prior], hist_amounts[prior]
+    n = len(s)
+    mean = float(a.sum() / n) if n else 0.0
+    out = {f'log_dst_count_{w}h': math.log1p(int(np.sum(s >= step - w))) for w in o['windows_steps']}
+    out.update({'log_dst_history_count': math.log1p(n), 'has_dst_history': float(n > 0),
+                'log_steps_since_dst_previous': math.log1p(step - int(s.max())) if n else 0.0,
+                'log_dst_prior_amount_sum': math.log1p(float(a.sum())), 'log_dst_prior_mean_amount': math.log1p(mean),
+                'log_amount_to_dst_mean': math.log1p(amount / mean) if n >= o['min_history'] and mean > 0 else 0.0,
+                'dst_mean_reference_reliable': float(n >= o['min_history'])})
+    return out
+
+
+def run(spark, cfg, meta, sample=3000, tol=1e-6):
+    feats = spark.read.parquet(config.uri(cfg, 'features', 'all'))
+    ids = feats.filter(F.col('split') == 'train').select('transaction_id').toPandas().transaction_id.to_numpy()
     rng = np.random.default_rng(42)
-    rows = np.sort(rng.choice(np.flatnonzero(train_mask), size=min(sample, int(train_mask.sum())), replace=False))
-    ref = np.asarray(arr[rows], dtype=np.float64)
-    scale = {i: (m, s) for i, m, s in zip(pre['numeric_indices'], pre['mean'], pre['scale'])}
-    for i, (m, s) in scale.items():
-        ref[:, i] = ref[:, i] * s + m
-    mine = spark.read.parquet(config.uri(cfg, 'features', 'all')).toPandas().set_index('transaction_id')
-    sc = meta['scaler']
-    for c, v in sc.items():
+    picked = [int(i) for i in rng.choice(ids, size=min(sample, len(ids)), replace=False)]
+    mine = feats.filter(F.col('transaction_id').isin(picked)).toPandas().set_index('transaction_id')
+    for c, v in meta['scaler'].items():
         mine[c] = mine[c] * v['std'] + v['mean']
-    picked = mine.loc[[ids[r] for r in rows]]
-    result, worst = {}, 0.0
-    for name in feature_names(cfg):
-        if name not in cols:
-            result[name] = 'not in NumPy artifact'
-            continue
-        diff = float(np.max(np.abs(picked[name].to_numpy() - ref[:, cols.index(name)])))
-        result[name] = diff
-        worst = diff if diff != diff else max(worst, diff)
-    bad = {k: v for k, v in result.items() if isinstance(v, float) and not v <= tol}
-    report = {'status': 'ok' if not bad else 'mismatch', 'sample': len(rows), 'tolerance': tol, 'max_abs_diff': worst,
-              'mismatched': bad, 'columns': result}
+    dsts = mine[['dst_acc']].drop_duplicates()
+    hist = (spark.read.parquet(config.uri(cfg, 'prepared', 'requests')).select('dst_acc', 'step', 'amount')
+            .join(spark.createDataFrame(dsts), 'dst_acc', 'left_semi').toPandas())
+    groups = {k: (g.step.to_numpy(), g.amount.to_numpy()) for k, g in hist.groupby('dst_acc')}
+    names = [n for n in feature_names(cfg) if n.startswith(('log_dst', 'has_dst', 'log_steps_since_dst', 'log_amount_to_dst', 'dst_mean'))]
+    worst = {n: 0.0 for n in names}
+    for _, r in mine.iterrows():
+        hs, ha = groups[r.dst_acc]
+        ref = reference_row(int(r.step), float(r.amount), hs, ha, cfg)
+        for n in names:
+            d = abs(float(r[n]) - ref[n])
+            worst[n] = d if d != d else max(worst[n], d)
+    bad = {k: v for k, v in worst.items() if not v <= tol}
+    report = {'status': 'ok' if not bad else 'mismatch', 'sample': len(mine), 'tolerance': tol,
+              'max_abs_diff': max(worst.values()), 'mismatched': bad, 'columns': worst}
     (config.local(cfg, 'reports') / 'parity_report.json').write_text(json.dumps(report, indent=2), encoding='utf8')
     return report

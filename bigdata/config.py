@@ -17,8 +17,8 @@ def local(cfg, *parts):
     return p
 
 
-def source(cfg, *parts):
-    return (ROOT / cfg['source']).joinpath(*parts)
+def csv_path(cfg):
+    return ROOT / cfg['source']['csv']
 
 
 def uri(cfg, *parts):

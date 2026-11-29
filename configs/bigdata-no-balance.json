@@ -1,0 +1,67 @@
+{
+  "storage": {
+    "root": "outputs/paysim/bigdata-nobalance/lake",
+    "hdfs_root": "hdfs://localhost:9000/anomaly-paysim-nobalance"
+  },
+  "use_hdfs": false,
+  "source": {
+    "csv": "data/raw/paysim/PS_20174392719_1491204439457_log.csv",
+    "sha256": "16910f90577b0d981bf8ff289714510bb89bc71bff7d3f220f024e287e4eea6b"
+  },
+  "output": "outputs/paysim/bigdata-nobalance",
+  "spark": {
+    "master": "local[*]",
+    "driver_memory": "5g",
+    "shuffle_partitions": 48
+  },
+  "split": {
+    "train": 0.7,
+    "validation": 0.15
+  },
+  "split_reference": {
+    "train": {
+      "count": 6082007,
+      "anomaly": 5781
+    },
+    "validation": {
+      "count": 191147,
+      "anomaly": 1180
+    },
+    "test": {
+      "count": 89466,
+      "anomaly": 1252
+    }
+  },
+  "features": {
+    "use_balances": false,
+    "windows_steps": [
+      1,
+      24,
+      168
+    ],
+    "min_history": 5
+  },
+  "models": {
+    "seed": 42,
+    "rf_trees": 100,
+    "rf_depth": 8,
+    "rf_subsample": 0.3,
+    "sk_rf_trees": 100,
+    "sk_rf_depth": 12,
+    "sk_rf_max_samples": 0.2,
+    "if_trees": 200,
+    "if_fit_sample": 500000
+  },
+  "reference": {
+    "name": "GATv2 (window 5 step, không dùng số dư)",
+    "source": "kafka-learning/gatv2-pipeline/artifacts/models/paysim-gatv2-window5-v1",
+    "test": {
+      "precision": 0.21671525753158405,
+      "recall": 0.1781150159744409,
+      "f1": 0.19552827707145987,
+      "average_precision": 0.13207541398990538,
+      "roc_auc": 0.8854690680686402
+    },
+    "uses_balances": false
+  }
+}

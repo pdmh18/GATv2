@@ -1,98 +1,72 @@
-import json
+import csv
 import random
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from bigdata import clean_split, features
 
-TZ = timezone(timedelta(hours=7))
-START = datetime(2025, 1, 1, tzinfo=TZ)
+HEADER = ['step', 'type', 'amount', 'nameOrig', 'oldbalanceOrg', 'newbalanceOrig', 'nameDest', 'oldbalanceDest', 'newbalanceDest',
+          'isFraud', 'isFlaggedFraud']
 
 
-def iso(dt):
-    return dt.isoformat()
-
-
-def event(tx, kind, at, src, dst, amount, channel='mobile', ttype=None, device='dev', eid=None):
-    payload = {'sourceAccountId': src, 'destinationAccountId': dst, 'amount': amount, 'fee': 0, 'currency': 'VND',
-               'channel': channel, 'status': 'requested', 'device_id': device, 'platform': 'android'}
-    if ttype:
-        payload['transactionType'] = ttype
-    return {'event_id': eid or f'e-{tx}-{kind}', 'aggregate_type': 'transaction', 'aggregate_id': tx, 'event_type': kind,
-            'schema_version': 2, 'occurred_at': iso(at), 'sequence': 1 if 'Request' in kind else 2, 'payload': payload}
-
-
-def completed(tx, at, src, dst, amount, ttype='CASH_OUT'):
-    e = event(tx, 'TransactionPosted', at, src, dst, amount, ttype=ttype)
-    e['event_id'] = f'e-{tx}-done'
-    e['sequence'] = 2
-    return e
+def tx(step, src, dst, amount, ttype='TRANSFER', old_orig=1000.0, old_dest=0.0, label=0):
+    new_orig = max(old_orig - amount, 0.0)
+    return [step, ttype, amount, src, old_orig, new_orig, dst, old_dest, old_dest + amount, label, 0]
 
 
 def base_rows(seed=7, future=False, flip_labels=False):
-    """Random traffic on 20 days plus hand-written traffic for account X on day 2."""
+    """Random traffic over steps 1..100 (split at 70 / 85) plus hand-written rows that exercise the causal rules."""
     rng = random.Random(seed)
-    events, labels = [], []
-    accounts = [f'acc{i}' for i in range(12)]
-
-    def add(tx, at, src, dst, amount, label, ttype='CASH_OUT', device='dev', channel='mobile', ok=True, with_label=True):
-        events.append(event(tx, 'TransactionRequested', at, src, dst, amount, channel=channel, ttype=ttype, device=device))
-        if ok:
-            events.append(completed(tx, at, src, dst, amount, ttype))
-        if with_label:
-            labels.append({'event_id': f'e-{tx}-TransactionRequested', 'transaction_id': tx,
-                           'is_anomaly': bool(label) != flip_labels, 'scenario_id': 'normal'})
-
+    rows = []
+    pool = [f'C{i}' for i in range(15)] + [f'M{i}' for i in range(5)]
     for i in range(700):
-        at = START + timedelta(seconds=rng.randrange(0, 19 * 86400 + 86000))
-        src, dst = rng.sample(accounts, 2)
-        label = rng.random() < 0.1
-        amount = rng.randrange(50_000, 400_000) * (6 if label else 1)
-        add(f'r{i}', at, src, dst, amount, label, ttype=rng.choice(['CASH_OUT', 'PAYMENT', 'DEBIT']),
-            device=f'd-{src}', channel=rng.choice(['mobile', 'web']), ok=rng.random() > 0.05)
-    t0 = START + timedelta(days=1, hours=10)
-    add('x1', t0, 'X', 'D1', 100_000, 0, device='dx1')
-    add('x2', t0 + timedelta(seconds=30), 'X', 'D1', 150_000, 0, device='dx1')
-    add('x3', t0 + timedelta(seconds=60), 'X', 'D2', 120_000, 0, device='dx2')
-    add('x4', t0 + timedelta(seconds=60), 'X', 'D3', 130_000, 0, device='dx3')   # same timestamp as x3
-    # data-quality rows
-    add('bad-amount', t0 + timedelta(hours=1), 'X', 'D1', 0, 0)
-    add('no-label', t0 + timedelta(hours=2), 'X', 'D1', 90_000, 0, with_label=False)
-    events.append(dict(events[0]))   # exact duplicate event
+        ttype = rng.choice(['PAYMENT', 'CASH_OUT', 'TRANSFER', 'CASH_IN', 'DEBIT'])
+        fraud = ttype in ('CASH_OUT', 'TRANSFER') and rng.random() < 0.2
+        old = float(rng.randrange(100, 5000))
+        amount = old if fraud else float(rng.randrange(10, 400))
+        rows.append(tx(rng.randrange(1, 101), f'S{i}', rng.choice(pool), amount, ttype, old_orig=old, old_dest=float(rng.randrange(0, 300)),
+                       label=int(fraud)))
+    rows += [tx(10, 'H1', 'CX', 100.0, old_orig=1000.0, old_dest=50.0),
+             tx(20, 'H2', 'CX', 200.0, old_orig=200.0),                       # drains the source account
+             tx(20, 'H3', 'CX', 300.0, old_orig=1000.0),                      # same step as H2
+             tx(30, 'H4', 'CX', 400.0, old_orig=0.0),
+             tx(6, 'H5', 'CR', 1000.0)] + [tx(s, f'R{s}', 'CR', 100.0) for s in range(1, 6)]
+    rows += [tx(50, 'HM', 'M999', 20.0, 'PAYMENT')]
+    rows += [tx(41, 'Z1', 'C1', 0.0, 'CASH_OUT'),                              # zero amount is a valid PaySim row
+             tx(40, 'B1', 'C1', -5.0), tx(42, 'B2', 'C1', 5.0, 'BOGUS'), tx(0, 'B3', 'C1', 5.0)]
+    rows.sort(key=lambda r: r[0])   # file order is step order, as in PaySim
     if future:
-        late = START + timedelta(days=19, hours=23, minutes=59, seconds=59)
-        add('future1', late, 'X', 'D9', 10_000_000, 1, device='brand-new')
-        add('future2', late, 'acc1', 'acc2', 9_000_000, 1)
-    events.sort(key=lambda e: e['occurred_at'])
-    return events, labels
+        rows += [tx(100, 'F1', 'CX', 9_000_000.0, old_orig=9_000_000.0, label=1), tx(100, 'F2', 'C1', 9_000_000.0, label=1)]
+    if flip_labels:
+        for r in rows:
+            r[9] = 1 - r[9]
+    return rows
 
 
-def write_run(tmp, events, labels):
+def write_run(tmp, rows, use_balances=True):
     src = Path(tmp) / 'src'
-    (src / 'raw').mkdir(parents=True, exist_ok=True)
-    (src / 'raw' / 'events.jsonl').write_text('\n'.join(json.dumps(e) for e in events) + '\n', encoding='utf8')
-    (src / 'raw' / 'labels.jsonl').write_text('\n'.join(json.dumps(r) for r in labels) + '\n', encoding='utf8')
+    src.mkdir(parents=True, exist_ok=True)
+    path = src / 'paysim.csv'
+    with open(path, 'w', newline='', encoding='utf8') as f:
+        w = csv.writer(f)
+        w.writerow(HEADER)
+        w.writerows(rows)
     return {
         'storage': {'root': str(Path(tmp) / 'lake'), 'hdfs_root': 'hdfs://unused/anomaly'}, 'use_hdfs': False,
-        'source': str(src), 'split_manifest': str(Path(tmp) / 'none.json'), 'feature_artifacts': str(Path(tmp) / 'none'),
-        'output': str(Path(tmp) / 'out'), 'spark': {'master': 'local[2]', 'driver_memory': '1g', 'shuffle_partitions': 4},
-        'timezone': 'Asia/Ho_Chi_Minh', 'split': {'train': 0.5, 'validation': 0.3},
-        'features': {'request_windows_seconds': [120, 300, 3600, 86400], 'mean_window_seconds': 604800,
-                     'amount_min_history': 5, 'cold_start_min_requests': 20},
-        'models': {'seed': 42, 'rf_trees': 5, 'rf_depth': 4, 'sk_rf_trees': 10, 'sk_rf_depth': 4, 'if_trees': 20, 'if_contamination': 0.02},
-        'reference_gatv2': {'name': 'ref', 'source': '-', 'test': {'precision': 1, 'recall': 1, 'f1': 1, 'average_precision': 1, 'roc_auc': 1}}}
+        'source': {'csv': str(path), 'sha256': None}, 'output': str(Path(tmp) / 'out'),
+        'spark': {'master': 'local[2]', 'driver_memory': '1g', 'shuffle_partitions': 4},
+        'split': {'train': 0.7, 'validation': 0.15}, 'split_reference': None,
+        'features': {'use_balances': use_balances, 'windows_steps': [1, 24, 168], 'min_history': 5},
+        'models': {'seed': 42, 'rf_trees': 5, 'rf_depth': 4, 'rf_subsample': 1.0, 'sk_rf_trees': 10, 'sk_rf_depth': 4,
+                   'sk_rf_max_samples': 0.5, 'if_trees': 20, 'if_fit_sample': 200},
+        'reference': None}
 
 
-
-
-def run_all(spark, tmp, **kw):
+def run_all(spark, tmp, use_balances=True, **kw):
     from bigdata import ingest
-    events, labels = base_rows(**kw)
-    cfg = write_run(tmp, events, labels)
+    rows = base_rows(**kw)
+    cfg = write_run(tmp, rows, use_balances)
     ingest.run(spark, cfg)
     prep = clean_split.run(spark, cfg)
     meta = features.run(spark, cfg)
     pdf = spark.read.parquet(__import__('bigdata.config', fromlist=['uri']).uri(cfg, 'features', 'all')).toPandas()
-    return cfg, prep, meta, pdf
-
-
+    return cfg, prep, meta, pdf, rows

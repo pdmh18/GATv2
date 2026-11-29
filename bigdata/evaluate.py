@@ -108,9 +108,9 @@ def figures(cfg, scores, results, importance, details):
     top.to_csv(config.local(cfg, 'reports') / 'top_suspicious.csv', index=False)
     fig, a = plt.subplots(figsize=(11, 6))
     a.axis('off')
-    rows = [[t[:8], f'{int(r.amount):,}', r.type, r.channel, f'{r.score:.3f}', 'Có' if r.label else 'Không']
-            for t, r in zip(top.transaction_id, top.itertuples())]
-    tab = a.table(cellText=rows, colLabels=['Giao dịch', 'Số tiền (VND)', 'Loại', 'Kênh', 'Điểm', 'Thực sự bất thường'], loc='center')
+    rows = [[str(int(r.transaction_id)), str(int(r.step)), f'{r.amount:,.2f}', r.type, f'{r.score:.3f}', 'Có' if r.label else 'Không']
+            for r in top.itertuples()]
+    tab = a.table(cellText=rows, colLabels=['Giao dịch (dòng)', 'Step', 'Số tiền', 'Loại', 'Điểm', 'Thực sự gian lận'], loc='center')
     tab.auto_set_font_size(False)
     tab.set_fontsize(8)
     tab.scale(1, 1.3)
@@ -122,23 +122,32 @@ def figures(cfg, scores, results, importance, details):
 
 
 def report(cfg, results, seconds, best, meta, prep):
-    ref = cfg['reference_gatv2']
+    ref = cfg.get('reference')
     pct = lambda v: f'{v * 100:.2f}%'
-    lines = ['# Big Data baselines: kết quả trên tập test', '',
-             f"Dữ liệu: {prep['splits']['test']['count']:,} request test; ngưỡng chọn trên validation (F1 cao nhất) rồi cố định.",
-             'Bộ đặc trưng của nhánh này là tập con của 58 đặc trưng GATv2 (không có đặc trưng đồ thị và median 30 ngày), nên so sánh với GATv2 chỉ mang tính tham khảo.', '',
+    t = prep['splits']
+    balances = 'có' if cfg['features']['use_balances'] else 'không'
+    lines = ['# Big Data baselines trên PaySim: kết quả trên tập test', '',
+             f"Dữ liệu: PaySim, {sum(v['count'] for v in t.values()):,} giao dịch; chia theo step 70/15/15 "
+             f"(train {t['train']['count']:,} / validation {t['validation']['count']:,} / test {t['test']['count']:,}; gian lận "
+             f"{t['train']['anomaly']:,} / {t['validation']['anomaly']:,} / {t['test']['anomaly']:,}). "
+             'Ngưỡng chọn trên validation (F1 cao nhất) rồi cố định.',
+             f'Đặc trưng: {len(meta["feature_names"])}, dùng số dư trước giao dịch: {balances}. Chỉ dùng thông tin từ các step trước.', '',
              '| Mô hình | Precision | Recall | F1 | AP | ROC-AUC | Ngưỡng | Thời gian train (s) |', '|---|---:|---:|---:|---:|---:|---:|---:|']
     for n, r in sorted(results.items(), key=lambda kv: kv[1]['validation']['f1'], reverse=True):
-        t = r['test']
-        lines.append(f"| {LABELS[n]} | {pct(t['precision'])} | {pct(t['recall'])} | {pct(t['f1'])} | {t['average_precision']:.4f} | {t['roc_auc']:.4f} | {t['threshold']:.4f} | {seconds.get(n, '')} |")
-    g = ref['test']
-    lines += [f"| {ref['name']} (tham chiếu) | {pct(g['precision'])} | {pct(g['recall'])} | {pct(g['f1'])} | {g['average_precision']:.4f} | {g['roc_auc']:.4f} | | |", '',
-              f'Mô hình có F1 validation cao nhất: **{LABELS[best]}**.', '',
-              '## Giới hạn', '- Dữ liệu tổng hợp, một seed, một lần chạy; chưa có khoảng tin cậy.',
+        x = r['test']
+        lines.append(f"| {LABELS[n]} | {pct(x['precision'])} | {pct(x['recall'])} | {pct(x['f1'])} | {x['average_precision']:.4f} | {x['roc_auc']:.4f} | {x['threshold']:.4f} | {seconds.get(n, '')} |")
+    if ref:
+        g = ref['test']
+        lines.append(f"| {ref['name']} (tham chiếu) | {pct(g['precision'])} | {pct(g['recall'])} | {pct(g['f1'])} | {g['average_precision']:.4f} | {g['roc_auc']:.4f} | | |")
+    lines += ['', f'Mô hình có F1 validation cao nhất: **{LABELS[best]}**.', '']
+    if ref and cfg['features']['use_balances'] != ref.get('uses_balances', False):
+        lines += ['Dòng tham chiếu không dùng số dư còn các mô hình ở đây có dùng, nên không so sánh trực tiếp được; xem lần chạy không dùng số dư.', '']
+    lines += ['## Giới hạn', '- Dữ liệu mô phỏng, một seed, một lần chạy; chưa có khoảng tin cậy.',
+              '- 99,86% tài khoản nguồn chỉ xuất hiện một lần nên lịch sử tài khoản chỉ dựng ở phía nhận.',
               '- Isolation Forest không dùng nhãn khi huấn luyện; nhãn chỉ dùng chọn ngưỡng và đánh giá.',
               '- Điểm từ trọng số lớp không phải xác suất đã hiệu chỉnh.']
     out = config.local(cfg, 'reports')
     (out / 'report.md').write_text('\n'.join(lines) + '\n', encoding='utf8')
     (out / 'report.json').write_text(json.dumps({'results': results, 'train_seconds': seconds, 'best_by_validation_f1': best,
-                                                 'class_weight_positive': meta['class_weight_positive'], 'splits': prep['splits']},
-                                                indent=2), encoding='utf8')
+                                                 'class_weight_positive': meta['class_weight_positive'], 'splits': prep['splits'],
+                                                 'use_balances': cfg['features']['use_balances']}, indent=2), encoding='utf8')

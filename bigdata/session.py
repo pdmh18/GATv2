@@ -1,7 +1,11 @@
+import os
+import sys
+
 from pyspark.sql import SparkSession
 
 
 def get_spark(cfg, app='anomaly-bigdata'):
+    os.environ.setdefault('PYSPARK_PYTHON', sys.executable)   # Python workers must match the driver's minor version
     s = cfg['spark']
     b = (SparkSession.builder.appName(app).master(s['master'])
          .config('spark.driver.memory', s['driver_memory'])

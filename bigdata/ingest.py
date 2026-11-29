@@ -1,26 +1,28 @@
-"""Stage 1: raw JSONL -> Parquet in the data lake (file:// or hdfs://)."""
+"""Stage 1: PaySim CSV -> Parquet in the data lake (file:// or hdfs://).
+
+The CSV has no event id, so transaction_id is the 0-based row position in the file (a PaySim row is one
+transaction). Rows keep file order, which is also step order.
+"""
 import hashlib
 import json
 import time
 from datetime import datetime, timezone
 
-from pyspark.sql import functions as F
-from pyspark.sql.types import LongType, StringType, StructField, StructType
+from pyspark.sql.types import DoubleType, IntegerType, LongType, StringType, StructField, StructType
 
 from . import config
 
-PAYLOAD = StructType([
-    StructField('sourceAccountId', StringType()), StructField('destinationAccountId', StringType()),
-    StructField('amount', LongType()), StructField('fee', LongType()), StructField('currency', StringType()),
-    StructField('channel', StringType()), StructField('status', StringType()), StructField('transactionType', StringType()),
-    StructField('device_id', StringType()), StructField('platform', StringType())])
-EVENT = StructType([
-    StructField('event_id', StringType()), StructField('aggregate_type', StringType()), StructField('aggregate_id', StringType()),
-    StructField('event_type', StringType()), StructField('occurred_at', StringType()), StructField('sequence', LongType()),
-    StructField('payload', PAYLOAD)])
-LABEL = StructType([
-    StructField('event_id', StringType()), StructField('transaction_id', StringType()),
-    StructField('is_anomaly', StringType()), StructField('scenario_id', StringType())])
+CSV = StructType([
+    StructField('step', IntegerType()), StructField('type', StringType()), StructField('amount', DoubleType()),
+    StructField('nameOrig', StringType()), StructField('oldbalanceOrg', DoubleType()), StructField('newbalanceOrig', DoubleType()),
+    StructField('nameDest', StringType()), StructField('oldbalanceDest', DoubleType()), StructField('newbalanceDest', DoubleType()),
+    StructField('isFraud', IntegerType()), StructField('isFlaggedFraud', IntegerType()), StructField('_corrupt', StringType())])
+TABLE = StructType([
+    StructField('transaction_id', LongType()), StructField('step', IntegerType()), StructField('type', StringType()),
+    StructField('amount', DoubleType()), StructField('src_acc', StringType()), StructField('old_balance_orig', DoubleType()),
+    StructField('new_balance_orig', DoubleType()), StructField('dst_acc', StringType()), StructField('old_balance_dest', DoubleType()),
+    StructField('new_balance_dest', DoubleType()), StructField('label', IntegerType()), StructField('is_flagged', IntegerType()),
+    StructField('corrupt', StringType())])
 
 
 def sha256(path):
@@ -32,30 +34,23 @@ def sha256(path):
 
 
 def run(spark, cfg):
-    events_path, labels_path = config.source(cfg, 'raw', 'events.jsonl'), config.source(cfg, 'raw', 'labels.jsonl')
+    path = config.csv_path(cfg)
     started = time.time()
-    raw = spark.read.schema(EVENT).json(str(events_path))
-    p = F.col('payload')
-    events = (raw.filter(F.col('aggregate_type') == 'transaction')
-              .select('event_id', F.col('aggregate_id').alias('transaction_id'), 'event_type', 'occurred_at', 'sequence',
-                      p['sourceAccountId'].alias('src_acc'), p['destinationAccountId'].alias('dst_acc'),
-                      p['amount'].alias('amount'), p['fee'].alias('fee'), p['currency'].alias('currency'),
-                      p['channel'].alias('channel'), p['transactionType'].alias('transaction_type'),
-                      p['device_id'].alias('device_id'), p['platform'].alias('platform')))
-    labels = (spark.read.schema(LABEL).json(str(labels_path))
-              .select('event_id', 'transaction_id', (F.col('is_anomaly') == 'true').cast('int').alias('label'), 'scenario_id'))
-    events.coalesce(8).write.mode('overwrite').parquet(config.uri(cfg, 'raw', 'events'))
-    labels.coalesce(2).write.mode('overwrite').parquet(config.uri(cfg, 'raw', 'labels'))
-    n_events = spark.read.parquet(config.uri(cfg, 'raw', 'events')).count()
-    n_labels = spark.read.parquet(config.uri(cfg, 'raw', 'labels')).count()
-    expected_events = int(spark.read.schema(EVENT).json(str(events_path)).filter(F.col('aggregate_type') == 'transaction').count())
-    expected_labels = sum(1 for _ in open(labels_path, 'rb'))
-    if n_events != expected_events or n_labels != expected_labels:
-        raise RuntimeError(f'Row count mismatch: events {n_events}/{expected_events}, labels {n_labels}/{expected_labels}')
-    manifest = {
-        'created_at': datetime.now(timezone.utc).isoformat(), 'storage': config.uri(cfg, 'raw'),
-        'transaction_events': n_events, 'labels': n_labels, 'seconds': round(time.time() - started, 1),
-        'source_sha256': {'events.jsonl': sha256(events_path), 'labels.jsonl': sha256(labels_path)}}
+    digest = sha256(path)
+    expected_sha = cfg['source'].get('sha256')
+    if expected_sha and digest != expected_sha:
+        raise RuntimeError(f'{path} sha256 {digest} != expected {expected_sha}')
+    raw = spark.read.csv(str(path), header=True, schema=CSV, mode='PERMISSIVE', columnNameOfCorruptRecord='_corrupt')
+    indexed = raw.rdd.zipWithIndex().map(lambda p: (p[1], *p[0]))
+    table = spark.createDataFrame(indexed, schema=TABLE)
+    table.coalesce(8).write.mode('overwrite').parquet(config.uri(cfg, 'raw', 'transactions'))
+    n_rows = spark.read.parquet(config.uri(cfg, 'raw', 'transactions')).count()
+    with open(path, 'rb') as f:
+        expected = sum(1 for _ in f) - 1
+    if n_rows != expected:
+        raise RuntimeError(f'Row count mismatch: parquet {n_rows} vs csv {expected}')
+    manifest = {'created_at': datetime.now(timezone.utc).isoformat(), 'storage': config.uri(cfg, 'raw'),
+                'transactions': n_rows, 'seconds': round(time.time() - started, 1), 'source_sha256': {path.name: digest}}
     out = config.local(cfg, 'reports')
     out.mkdir(parents=True, exist_ok=True)
     (out / 'ingest_manifest.json').write_text(json.dumps(manifest, indent=2), encoding='utf8')
