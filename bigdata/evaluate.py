@@ -143,7 +143,7 @@ def report(cfg, results, seconds, best, meta, prep):
     if ref and cfg['features']['use_balances'] != ref.get('uses_balances', False):
         lines += ['Dòng tham chiếu không dùng số dư còn các mô hình ở đây có dùng, nên không so sánh trực tiếp được; xem lần chạy không dùng số dư.', '']
     lines += ['## Giới hạn', '- Dữ liệu mô phỏng, một seed, một lần chạy; chưa có khoảng tin cậy.',
-              '- 99,86% tài khoản nguồn chỉ xuất hiện một lần nên lịch sử tài khoản chỉ dựng ở phía nhận.',
+              '- 99,85% tài khoản nguồn chỉ xuất hiện một lần nên lịch sử tài khoản chỉ dựng ở phía nhận.',
               '- Isolation Forest không dùng nhãn khi huấn luyện; nhãn chỉ dùng chọn ngưỡng và đánh giá.',
               '- Điểm từ trọng số lớp không phải xác suất đã hiệu chỉnh.']
     out = config.local(cfg, 'reports')
